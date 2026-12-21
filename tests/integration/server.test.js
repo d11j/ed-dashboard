@@ -371,10 +371,10 @@ describe('Server Integration', () => {
         // 初期接続分を除く、RecordStateChanged 経由の4件を確認
         const states = receivedStates.slice(-4);
         expect(states).toEqual([
-            { isRecording: true, isPaused: false },
-            { isRecording: true, isPaused: true },
-            { isRecording: true, isPaused: false },
-            { isRecording: false, isPaused: false }
+            { isRecording: true, isPaused: false, pauseReason: null },
+            { isRecording: true, isPaused: true, pauseReason: 'manual' },
+            { isRecording: true, isPaused: false, pauseReason: null },
+            { isRecording: false, isPaused: false, pauseReason: null }
         ]);
     });
 
@@ -425,6 +425,41 @@ describe('Server Integration', () => {
 
         // DBへの保存が呼ばれたこと
         expect(mockLowWrite).toHaveBeenCalled();
+
+        client.close();
+    });
+
+    it('should send initial obs_auto_pause_state and handle auto-pause config updates', async () => {
+        const client = new WebSocket(`ws://localhost:${allocatedPort}`);
+        let autoPauseState = null;
+
+        client.on('message', (data) => {
+            const parsed = JSON.parse(data.toString());
+            if (parsed.type === 'obs_auto_pause_state') {
+                autoPauseState = parsed.payload;
+            }
+        });
+
+        await new Promise((resolve) => client.on('open', resolve));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        // 初期状態で obs_auto_pause_state を受信していること
+        expect(autoPauseState).not.toBeNull();
+        expect(autoPauseState.config.enabled).toBe(true);
+        expect(autoPauseState.config.delaySeconds).toBe(5);
+
+        mockLowWrite.mockClear();
+
+        // 設定更新メッセージの送信
+        client.send(JSON.stringify({
+            type: 'update_obs_auto_pause_config',
+            payload: { enabled: false, delaySeconds: 3 }
+        }));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        expect(mockLowWrite).toHaveBeenCalled();
+        expect(autoPauseState.config.enabled).toBe(false);
+        expect(autoPauseState.config.delaySeconds).toBe(3);
 
         client.close();
     });

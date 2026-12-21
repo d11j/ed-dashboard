@@ -805,6 +805,103 @@ describe('JournalProcessor', () => {
             expect(emittedEvents.length).toBe(0);
         });
     });
+
+    describe('Loadout parsing and Status.json flags', () => {
+        it('should detect mining ship when Loadout Modules include int_refinery', () => {
+            const testProcessor = new JournalProcessor(getInitialState());
+            const loadoutEvents = [];
+            testProcessor.on('loadoutUpdated', (ship) => loadoutEvents.push(ship));
+
+            testProcessor.processJournalLine(JSON.stringify({
+                timestamp: '2026-10-24T16:22:30Z',
+                event: 'Loadout',
+                Ship: 'type8',
+                ShipName: 't8-miner',
+                ShipIdent: 'd11-mi',
+                CargoCapacity: 352,
+                MaxJumpRange: 26.87,
+                FuelCapacity: { Main: 32, Reserve: 0.52 },
+                Modules: [
+                    { Slot: 'Slot01_Size7', Item: 'int_cargorack_size7_class1' },
+                    { Slot: 'Slot05_Size3', Item: 'int_refinery_size3_class5' }
+                ]
+            }));
+
+            expect(testProcessor.state.ship).toEqual({
+                cargoCurrent: 0,
+                cargoCapacity: 352,
+                isMiningShip: true,
+                role: 'MINING'
+            });
+            expect(testProcessor.state.fuel.max).toBe(32);
+            expect(loadoutEvents.length).toBe(1);
+            expect(loadoutEvents[0].isMiningShip).toBe(true);
+        });
+
+        it('should set isMiningShip to false and role to STANDARD when no refinery is equipped', () => {
+            const testProcessor = new JournalProcessor(getInitialState());
+
+            testProcessor.processJournalLine(JSON.stringify({
+                timestamp: '2026-10-17T19:41:40Z',
+                event: 'Loadout',
+                Ship: 'ferdelance',
+                CargoCapacity: 16,
+                Modules: [
+                    { Slot: 'Slot01_Size5', Item: 'int_shieldgenerator_size5_class5' }
+                ]
+            }));
+
+            expect(testProcessor.state.ship.isMiningShip).toBe(false);
+            expect(testProcessor.state.ship.role).toBe('STANDARD');
+            expect(testProcessor.state.ship.cargoCapacity).toBe(16);
+        });
+
+        it('should update cargoCurrent from Cargo event (Ship only) and Status.json Cargo field', () => {
+            const testProcessor = new JournalProcessor(getInitialState());
+
+            // ShipのCargoイベントで更新されること
+            testProcessor.processJournalLine(JSON.stringify({
+                timestamp: '2026-10-17T11:21:50Z',
+                event: 'Cargo',
+                Vessel: 'Ship',
+                Count: 42
+            }));
+            expect(testProcessor.state.ship.cargoCurrent).toBe(42);
+
+            // SRVのCargoイベントではShipの積載量が上書きされないこと
+            testProcessor.processJournalLine(JSON.stringify({
+                timestamp: '2026-10-17T11:22:00Z',
+                event: 'Cargo',
+                Vessel: 'SRV',
+                Count: 2
+            }));
+            expect(testProcessor.state.ship.cargoCurrent).toBe(42);
+
+            // Status.json の Cargo フィールドでもリアルタイム更新されること
+            testProcessor.processStatus({ Flags: 0, Cargo: 39 });
+            expect(testProcessor.state.ship.cargoCurrent).toBe(39);
+        });
+
+        it('should emit statusUpdate with flags and isMiningShip when processStatus is called', () => {
+            const testProcessor = new JournalProcessor(getInitialState());
+            const statusUpdates = [];
+            testProcessor.on('statusUpdate', (data) => statusUpdates.push(data));
+
+            testProcessor.processJournalLine(JSON.stringify({
+                event: 'Loadout',
+                Ship: 'type8',
+                Modules: [{ Item: 'int_refinery_size2_class5' }]
+            }));
+
+            testProcessor.processStatus({ Flags: 1 << 9 });
+
+            expect(statusUpdates.length).toBe(1);
+            expect(statusUpdates[0]).toEqual({
+                flags: 1 << 9,
+                isMiningShip: true
+            });
+        });
+    });
 });
 
 

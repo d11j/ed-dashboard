@@ -71,6 +71,12 @@ export function getInitialState() {
             current: 0,
             max: 32, // Default, will be updated by Loadout event
             history: []
+        },
+        ship: {
+            cargoCurrent: 0,
+            cargoCapacity: 0,
+            isMiningShip: false,
+            role: 'STANDARD'
         }
     });
 };

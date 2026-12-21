@@ -34,6 +34,32 @@
                 <div id="last-update-time" class="timestamp">Last entry: N/A</div>
             </div>
 
+            <!-- Ship Overview Card -->
+            <div class="card" data-id="ship-status">
+                <div class="drag-handle"></div>
+                <div class="card-main-content">
+                    <div class="toggle-section">
+                        <input type="checkbox" id="toggle-ship-status" class="toggle-checkbox" checked>
+                        <div class="card-header-container">
+                            <label for="toggle-ship-status" class="toggle-label h2">Ship Overview</label>
+                            <span id="ship-role-badge" class="ship-role-badge role-standard">STANDARD</span>
+                        </div>
+                        <div class="toggle-content">
+                            <div class="summary-grid">
+                                <div class="summary-item">
+                                    <div class="label">Cargo Used</div>
+                                    <div id="ship-cargo-current" class="value">0 t</div>
+                                </div>
+                                <div class="summary-item">
+                                    <div class="label">Cargo Capacity</div>
+                                    <div id="ship-cargo-capacity" class="value">0 t</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <!-- Rank Progression Card -->
             <div class="card" data-id="rank-progression">
                 <div class="drag-handle"></div>
@@ -112,14 +138,14 @@
                     </div>
                 </div>
             </div>
-            <!-- OBS Replay Buffer Card -->
+            <!-- OBS Control Card (Recording Auto-Pause & Replay Buffer) -->
             <div class="card" data-id="obs-replay">
                 <div class="drag-handle"></div>
                 <div class="card-main-content">
                     <div class="toggle-section">
                         <input type="checkbox" id="toggle-obs-replay" class="toggle-checkbox" checked>
                         <div class="card-header-container">
-                            <label for="toggle-obs-replay" class="toggle-label h2">OBS Replay Buffer</label>
+                            <label for="toggle-obs-replay" class="toggle-label h2">OBS Control</label>
                             <span id="replay-buffer-badge" class="replay-badge badge-inactive">INACTIVE</span>
                         </div>
                         <div class="toggle-content">
@@ -130,10 +156,28 @@
                             </div>
                             <div id="replay-status-message" class="replay-status-message">Replay buffer is inactive</div>
 
-                            <!-- Settings Section -->
+                            <!-- Auto-Pause Settings Section -->
+                            <div class="toggle-section">
+                                <input type="checkbox" id="toggle-auto-pause-settings" class="toggle-checkbox" checked>
+                                <label for="toggle-auto-pause-settings" class="toggle-label h3">Auto-Pause Settings</label>
+                                <div class="toggle-content">
+                                    <div class="replay-settings-grid">
+                                        <label class="setting-item">
+                                            <span>Auto-Pause on Cargo Scoop</span>
+                                            <input type="checkbox" id="auto-pause-enabled" checked>
+                                        </label>
+                                        <label class="setting-item">
+                                            <span>Pause Delay (Seconds)</span>
+                                            <input type="number" id="auto-pause-delay" min="0" max="60" value="5" class="setting-number-input">
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Replay Settings Section -->
                             <div class="toggle-section">
                                 <input type="checkbox" id="toggle-replay-settings" class="toggle-checkbox" checked>
-                                <label for="toggle-replay-settings" class="toggle-label h3">Settings</label>
+                                <label for="toggle-replay-settings" class="toggle-label h3">Replay Buffer Settings</label>
                                 <div class="toggle-content">
                                     <div class="replay-settings-grid">
                                         <label class="setting-item">

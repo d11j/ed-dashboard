@@ -62,6 +62,9 @@ function updateUI(state) {
         lastUpdateEl.textContent = `Last entry: ${date.toLocaleTimeString('en-GB')}`;
     }
 
+    // --- Update Ship Overview ---
+    updateShipOverview(state.ship, oldStateExists ? previousState.ship : null);
+
     // --- Update Combat Summary ---
     const bountyCountEl = document.getElementById('bounty-count');
     if (oldStateExists && state.bounty.count !== previousState.bounty.count) {
@@ -227,18 +230,77 @@ function updateScanIndicators(valuableBodyFound) {
     updateIndicator('indicator-terraformable', valuableBodyFound.terraformable);
 }
 
-function updateRecordingStatusUI(isRec, isPaused = false) {
+function updateShipOverview(ship, oldShip) {
+    if (!ship) { return; }
+
+    const cargoCurrentEl = document.getElementById('ship-cargo-current');
+    const cargoCapacityEl = document.getElementById('ship-cargo-capacity');
+    const roleBadge = document.getElementById('ship-role-badge');
+
+    if (cargoCurrentEl) {
+        const current = typeof ship.cargoCurrent === 'number' ? ship.cargoCurrent : 0;
+        if (oldShip && current !== oldShip.cargoCurrent) {
+            highlightElement(cargoCurrentEl.parentElement);
+        }
+        cargoCurrentEl.textContent = `${current.toLocaleString()} t`;
+    }
+
+    if (cargoCapacityEl) {
+        const capacity = typeof ship.cargoCapacity === 'number' ? ship.cargoCapacity : 0;
+        if (oldShip && capacity !== oldShip.cargoCapacity) {
+            highlightElement(cargoCapacityEl.parentElement);
+        }
+        cargoCapacityEl.textContent = `${capacity.toLocaleString()} t`;
+    }
+
+    if (roleBadge) {
+        const role = ship.role || 'STANDARD';
+        roleBadge.textContent = role;
+        roleBadge.classList.remove('role-standard', 'role-mining');
+        roleBadge.classList.add(ship.isMiningShip ? 'role-mining' : 'role-standard');
+    }
+}
+
+function updateRecordingStatusUI(isRec, isPaused = false, pauseReason = null) {
     recordButton.classList.toggle('recording', isRec);
     recordButton.textContent = isRec ? 'STOP RECORDING' : 'START RECORDING';
 
     if (pauseButton) {
         if (isRec) {
+            const isAutoPaused = isPaused && pauseReason === 'auto';
             pauseButton.style.display = 'inline-block';
             pauseButton.classList.toggle('paused', isPaused);
-            pauseButton.textContent = isPaused ? 'RESUME RECORDING' : 'PAUSE RECORDING';
+            pauseButton.classList.toggle('auto-paused', isAutoPaused);
+            if (!isPaused) {
+                pauseButton.textContent = 'PAUSE RECORDING';
+            } else if (isAutoPaused) {
+                pauseButton.textContent = 'AUTO-PAUSED (RESUME)';
+            } else {
+                pauseButton.textContent = 'RESUME RECORDING';
+            }
         } else {
             pauseButton.style.display = 'none';
+            pauseButton.classList.remove('paused', 'auto-paused', 'auto-pause-pending');
         }
+    }
+}
+
+function updateAutoPauseStatusUI(state) {
+    if (!state) {
+        return;
+    }
+    const checkbox = document.getElementById('auto-pause-enabled');
+    const delayInput = document.getElementById('auto-pause-delay');
+    if (state.config) {
+        if (checkbox && document.activeElement !== checkbox) {
+            checkbox.checked = !!state.config.enabled;
+        }
+        if (delayInput && document.activeElement !== delayInput && typeof state.config.delaySeconds === 'number') {
+            delayInput.value = state.config.delaySeconds;
+        }
+    }
+    if (pauseButton) {
+        pauseButton.classList.toggle('auto-pause-pending', !!state.isPendingPause);
     }
 }
 
@@ -660,5 +722,5 @@ function updateReplayStatusUI(state) {
     }
 }
 
-export { applyCardOrder, setStatusUI, updateLogUI, updateRecordingStatusUI, updateReplayStatusUI, updateUI };
+export { applyCardOrder, setStatusUI, updateAutoPauseStatusUI, updateLogUI, updateRecordingStatusUI, updateReplayStatusUI, updateUI };
 
