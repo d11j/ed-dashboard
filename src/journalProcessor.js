@@ -3,7 +3,7 @@ import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
 import { createInterface } from 'readline';
-import { ALL_RANKS, COMBAT_RANKS, FUEL_HISTORY_LENGTH, JOURNAL_DIR, SCAN_VALUES, UI_DEBOUNCE } from './constants.js';
+import { ALL_RANKS, COMBAT_RANKS, FUEL_HISTORY_LENGTH, JOURNAL_DIR, SCAN_VALUES, STATUS_FLAGS, UI_DEBOUNCE } from './constants.js';
 import { formatElapsedTime, getInitialState } from './utils.js';
 
 export class JournalProcessor extends EventEmitter {
@@ -91,7 +91,8 @@ export class JournalProcessor extends EventEmitter {
             'Progress': this.#handleProgress,
             'Rank': this.#handleRank,
             'Promotion': this.#handleRank,
-            'Loadout': this.#handleLoadout
+            'Loadout': this.#handleLoadout,
+            'Cargo': this.#handleCargo
         };
 
         if (process.env.DEBUG_PFX) {
@@ -244,7 +245,7 @@ export class JournalProcessor extends EventEmitter {
                         if (err) { return; }
                         try {
                             const statusData = JSON.parse(data);
-                            this.#processStatus(statusData);
+                            this.processStatus(statusData);
                         } catch (e) { /* パースエラーは無視 */ }
                     });
                 });
@@ -471,7 +472,7 @@ export class JournalProcessor extends EventEmitter {
      * Status.jsonをパースし、状態変化に応じてログを記録する
      * @param {object} statusData - Status.jsonから読み込んだJSONオブジェクト
      */
-    #processStatus(statusData) {
+    processStatus(statusData) {
         if (!statusData) {
             return;
         }
@@ -480,9 +481,9 @@ export class JournalProcessor extends EventEmitter {
         const flags = statusData.Flags;
 
         // 現在の状態を取得
-        const isHardpointsDeployed = (flags & (1 << 6)) !== 0;
-        const isInSupercruise = (flags & (1 << 4)) !== 0;
-        const isLandingGearDown = (flags & (1 << 2)) !== 0;
+        const isHardpointsDeployed = (flags & STATUS_FLAGS.HARDPOINTS_DEPLOYED) !== 0;
+        const isInSupercruise = (flags & STATUS_FLAGS.IN_SUPERCRUISE) !== 0;
+        const isLandingGearDown = (flags & STATUS_FLAGS.LANDING_GEAR_DOWN) !== 0;
 
         // 変更点を検出
         const hardpointsChanged = isHardpointsDeployed !== this.#wasHardpointsDeployed;
@@ -534,6 +535,22 @@ export class JournalProcessor extends EventEmitter {
         if (statusData.Fuel) {
             const { FuelMain, FuelReservoir } = statusData.Fuel;
             this.state.fuel.current = (FuelMain || 0) + (FuelReservoir || 0);
+        }
+
+        // カーゴ積載量の更新（Status.jsonに数値が含まれる場合）
+        if (typeof statusData.Cargo === 'number' && !Number.isNaN(statusData.Cargo)) {
+            if (this.state.ship.cargoCurrent !== statusData.Cargo) {
+                this.state.ship.cargoCurrent = statusData.Cargo;
+                this.#requestUpdate();
+            }
+        }
+
+        // 外部リスナー（自動ポーズ制御など）へStatus.jsonのフラグ変化を通知
+        if (typeof flags === 'number') {
+            this.emit('statusUpdate', {
+                flags,
+                isMiningShip: this.state.ship.isMiningShip
+            });
         }
     }
 
@@ -1197,12 +1214,39 @@ export class JournalProcessor extends EventEmitter {
     }
 
     /**
-     * Loadoutイベントを処理し、船の装備情報（燃料タンク容量など）を更新する
+     * Loadoutイベントを処理し、船の装備情報（燃料タンク容量、カーゴ容量、採掘船判定など）を更新する
      * @param {object} entry - Loadoutイベントのジャーナルエントリ
      */
     #handleLoadout(entry) {
         if (entry.FuelCapacity && entry.FuelCapacity.Main) {
             this.state.fuel.max = entry.FuelCapacity.Main;
+        }
+
+        const modules = Array.isArray(entry.Modules) ? entry.Modules : [];
+        const isMiningShip = modules.some(
+            (mod) => typeof mod?.Item === 'string' && mod.Item.toLowerCase().includes('int_refinery')
+        );
+
+        this.state.ship = {
+            ...this.state.ship,
+            cargoCapacity: typeof entry.CargoCapacity === 'number' ? entry.CargoCapacity : 0,
+            isMiningShip,
+            role: isMiningShip ? 'MINING' : 'STANDARD'
+        };
+
+        this.emit('loadoutUpdated', { ...this.state.ship });
+    }
+
+    /**
+     * Cargoイベントを処理し、現在のカーゴ積載量を更新する
+     * @param {object} entry - Cargoイベントのジャーナルエントリ
+     */
+    #handleCargo(entry) {
+        if (entry.Vessel && entry.Vessel !== 'Ship') {
+            return;
+        }
+        if (typeof entry.Count === 'number' && !Number.isNaN(entry.Count)) {
+            this.state.ship.cargoCurrent = entry.Count;
         }
     }
 

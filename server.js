@@ -8,8 +8,9 @@ import { EventSubscription, OBSWebSocket } from 'obs-websocket-js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer } from 'ws';
-import { MAX_OBS_RETRIES, PORT } from './src/constants.js';
+import { AUTO_PAUSE_DELAY_SECONDS, MAX_OBS_RETRIES, PORT } from './src/constants.js';
 import JournalProcessor from './src/journalProcessor.js';
+import { ObsAutoPauseManager } from './src/obsAutoPauseManager.js';
 import { ObsReplayManager } from './src/obsReplayManager.js';
 import { getInitialState } from './src/utils.js';
 
@@ -20,7 +21,7 @@ const __dirname = path.dirname(__filename);
 const defaultData = {
     layout: {
         columns: {
-            'left-column': ['rank-progression', 'mission', 'event-log', 'obs-replay'],
+            'left-column': ['ship-status', 'rank-progression', 'mission', 'event-log', 'obs-replay'],
             'right-column': ['combat', 'trading', 'exploration', 'material']
         },
         collapsed: {}
@@ -29,6 +30,10 @@ const defaultData = {
         enabled: true,
         delaySeconds: 3,
         multiKillExtend: true
+    },
+    autoPauseConfig: {
+        enabled: true,
+        delaySeconds: AUTO_PAUSE_DELAY_SECONDS
     },
     history: []
 };
@@ -43,9 +48,11 @@ if (!db.data.layout || !db.data.layout.columns) {
 }
 db.data.history = db.data.history || [];
 db.data.replayConfig = { ...defaultData.replayConfig, ...db.data.replayConfig };
+db.data.autoPauseConfig = { ...defaultData.autoPauseConfig, ...db.data.autoPauseConfig };
 
-// --- OBS Replay Manager の初期化 ---
+// --- OBS Replay Manager / Auto Pause Manager の初期化 ---
 const obsReplayManager = new ObsReplayManager(db.data.replayConfig);
+const obsAutoPauseManager = new ObsAutoPauseManager(db.data.autoPauseConfig);
 
 // --- グローバル状態変数 ---
 let initialState = getInitialState(); // デフォルトの初期状態
@@ -120,8 +127,15 @@ wss.on('connection', (ws) => {
     ws.send(JSON.stringify({ type: 'full_update', payload: makePayload(journalProcessor.state) }));
     ws.send(JSON.stringify({ type: 'log_update', payload: journalProcessor.eventLog })); // 接続時に現在のログを送信
     ws.send(JSON.stringify({ type: 'layout_apply', payload: db.data.layout })); // 接続時にDBから読み込んだ順序を送信
-    ws.send(JSON.stringify({ type: 'obs_recording_state', payload: journalProcessor.getRecordingState() })); // 接続時に録画状態を送信
+    ws.send(JSON.stringify({
+        type: 'obs_recording_state',
+        payload: {
+            ...journalProcessor.getRecordingState(),
+            pauseReason: obsAutoPauseManager.getPauseReason()
+        }
+    })); // 接続時に録画状態を送信
     ws.send(JSON.stringify({ type: 'obs_replay_state', payload: obsReplayManager.getState() })); // 接続時にリプレイバッファ状態を送信
+    ws.send(JSON.stringify({ type: 'obs_auto_pause_state', payload: obsAutoPauseManager.getState() })); // 接続時に自動ポーズ設定・状態を送信
 
     ws.on('message', async (message) => {
         try {
@@ -135,11 +149,23 @@ wss.on('connection', (ws) => {
             } else if (data.type === 'stop_obs_recording') {
                 await obs.call('StopRecord');
             } else if (data.type === 'pause_obs_recording') {
+                obsAutoPauseManager.onManualPauseRequested();
                 await obs.call('PauseRecord');
             } else if (data.type === 'resume_obs_recording') {
+                obsAutoPauseManager.onManualResumeRequested();
                 await obs.call('ResumeRecord');
             } else if (data.type === 'toggle_pause_obs_recording') {
+                const { isPaused } = journalProcessor.getRecordingState();
+                if (isPaused) {
+                    obsAutoPauseManager.onManualResumeRequested();
+                } else {
+                    obsAutoPauseManager.onManualPauseRequested();
+                }
                 await obs.call('ToggleRecordPause');
+            } else if (data.type === 'update_obs_auto_pause_config') {
+                obsAutoPauseManager.updateConfig(data.payload);
+                db.data.autoPauseConfig = { ...db.data.autoPauseConfig, ...obsAutoPauseManager.getState().config };
+                await db.write();
             } else if (data.type === 'start_obs_replay_buffer') {
                 await obsReplayManager.startReplayBuffer();
             } else if (data.type === 'stop_obs_replay_buffer') {
@@ -193,6 +219,7 @@ async function connectToOBSAtStartup() {
             );
             console.log('OBS WebSocketに接続しました。');
             obsReplayManager.setObs(obs);
+            obsAutoPauseManager.setObs(obs);
             try {
                 const replayStatus = await obs.call('GetReplayBufferStatus');
                 obsReplayManager.setActive(replayStatus.outputActive);
@@ -208,9 +235,13 @@ async function connectToOBSAtStartup() {
                     } else {
                         journalProcessor.handleRecordingStarted(new Date());
                     }
+                    obsAutoPauseManager.onRecordingStateChanged({ isRecording: true, isPaused: !!outputPaused });
                     const obsStatePayload = {
                         type: 'obs_recording_state',
-                        payload: journalProcessor.getRecordingState()
+                        payload: {
+                            ...journalProcessor.getRecordingState(),
+                            pauseReason: obsAutoPauseManager.getPauseReason()
+                        }
                     };
                     wss.clients.forEach(client => {
                         if (client.readyState === client.OPEN) {
@@ -237,6 +268,7 @@ obs.on('ConnectionClosed', () => {
     // 接続が切れたことを通知するのみで、再接続は試みない
     console.error('OBS WebSocketとの接続が切れました。');
     obsReplayManager.setActive(false);
+    obsAutoPauseManager.onRecordingStateChanged({ isRecording: false, isPaused: false });
 });
 
 obs.on('RecordStateChanged', (data) => {
@@ -276,7 +308,16 @@ obs.on('RecordStateChanged', (data) => {
         return; // 未知の状態の場合は処理をスキップ
     }
 
-    const obsStatePayload = { type: 'obs_recording_state', payload: { isRecording, isPaused } };
+    obsAutoPauseManager.onRecordingStateChanged({ isRecording, isPaused });
+
+    const obsStatePayload = {
+        type: 'obs_recording_state',
+        payload: {
+            isRecording,
+            isPaused,
+            pauseReason: obsAutoPauseManager.getPauseReason()
+        }
+    };
     wss.clients.forEach(client => {
         if (client.readyState === client.OPEN) {
             client.send(JSON.stringify(obsStatePayload));
@@ -405,9 +446,28 @@ obsReplayManager.on('stateChange', (state) => {
     });
 });
 
+// --- OBS自動ポーズ連携の配線 ---
+journalProcessor.on('statusUpdate', (data) => {
+    obsAutoPauseManager.onStatusUpdate(data);
+});
+
+journalProcessor.on('loadoutUpdated', (shipState) => {
+    obsAutoPauseManager.onLoadoutUpdate(shipState);
+});
+
+obsAutoPauseManager.on('stateChange', (state) => {
+    const payload = JSON.stringify({ type: 'obs_auto_pause_state', payload: state });
+    wss.clients.forEach(client => {
+        if (client.readyState === client.OPEN) {
+            client.send(payload);
+        }
+    });
+});
+
 // --- サーバーシャットダウン処理 ---
 process.on('SIGINT', async () => {
     obsReplayManager.destroy();
+    obsAutoPauseManager.destroy();
     console.log('サーバーシャットダウン処理を開始します (SIGINT)...');
 
     // すべてのWebSocketクライアント接続を強制的に切断
@@ -432,4 +492,4 @@ server.listen(PORT, () => {
     connectToOBSAtStartup(); // OBSへの接続を開始
 });
 
-export { app, server, wss, journalProcessor, db };
+export { app, server, wss, journalProcessor, db, obsAutoPauseManager };

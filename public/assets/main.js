@@ -1,4 +1,4 @@
-import { applyCardOrder, setStatusUI, updateLogUI, updateRecordingStatusUI, updateReplayStatusUI, updateUI } from './uiUpdater.js';
+import { applyCardOrder, setStatusUI, updateAutoPauseStatusUI, updateLogUI, updateRecordingStatusUI, updateReplayStatusUI, updateUI } from './uiUpdater.js';
 import { connect, sendMessage } from './websocketClient.js';
 
 let isRecording = false;
@@ -9,6 +9,8 @@ const resetButton = document.getElementById('reset-button');
 const resumeButton = document.getElementById('resume-session-button');
 const recordButton = document.getElementById('record-button');
 const pauseButton = document.getElementById('pause-button');
+const autoPauseEnabledCheckbox = document.getElementById('auto-pause-enabled');
+const autoPauseDelayInput = document.getElementById('auto-pause-delay');
 const copyLogButton = document.getElementById('copy-log-button');
 const logDisplay = document.getElementById('event-log-display');
 
@@ -35,7 +37,11 @@ document.addEventListener('ws:full_update', (event) => {
 document.addEventListener('ws:obs_recording_state', (event) => {
     isRecording = event.detail.isRecording;
     isPaused = !!event.detail.isPaused;
-    updateRecordingStatusUI(isRecording, isPaused);
+    updateRecordingStatusUI(isRecording, isPaused, event.detail.pauseReason || null);
+});
+
+document.addEventListener('ws:obs_auto_pause_state', (event) => {
+    updateAutoPauseStatusUI(event.detail);
 });
 
 document.addEventListener('ws:log_update', (event) => {
@@ -74,6 +80,24 @@ if (pauseButton) {
         sendMessage(command);
         console.log(`${command} 要求を送信しました。`);
     });
+}
+
+const sendAutoPauseConfigUpdate = () => {
+    const enabled = autoPauseEnabledCheckbox ? autoPauseEnabledCheckbox.checked : true;
+    const parsedDelay = autoPauseDelayInput ? parseInt(autoPauseDelayInput.value, 10) : 5;
+    const delaySeconds = Number.isNaN(parsedDelay) ? 5 : Math.max(0, parsedDelay);
+    sendMessage('update_obs_auto_pause_config', {
+        enabled,
+        delaySeconds
+    });
+    console.log('自動ポーズ設定更新を送信しました:', { enabled, delaySeconds });
+};
+
+if (autoPauseEnabledCheckbox) {
+    autoPauseEnabledCheckbox.addEventListener('change', sendAutoPauseConfigUpdate);
+}
+if (autoPauseDelayInput) {
+    autoPauseDelayInput.addEventListener('change', sendAutoPauseConfigUpdate);
 }
 
 copyLogButton.addEventListener('click', () => {

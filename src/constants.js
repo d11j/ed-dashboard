@@ -8,6 +8,20 @@ export const JOURNAL_DIR = path.join(os.homedir(), 'Saved Games', 'Frontier Deve
 export const MAX_OBS_RETRIES = 5; // OBSへの最大再接続試行回数
 export const UI_DEBOUNCE = 100; // UI更新のデバウンス時間（ミリ秒）
 export const FUEL_HISTORY_LENGTH = 60; // 燃料履歴の長さ（60分）
+export const AUTO_PAUSE_DELAY_SECONDS = 5; // カーゴスクープ展開による自動ポーズまでのディレイ（秒）
+
+// --- Status.json Flags ビットマスク ---
+export const STATUS_FLAGS = {
+    DOCKED: 1 << 0,               // 0x00000001: ステーションにドッキング中
+    LANDED: 1 << 1,               // 0x00000002: 惑星地表に着陸中
+    LANDING_GEAR_DOWN: 1 << 2,    // 0x00000004: ランディングギア展開中
+    IN_SUPERCRUISE: 1 << 4,       // 0x00000010: スーパークルーズ中
+    HARDPOINTS_DEPLOYED: 1 << 6,  // 0x00000040: ハードポイント展開中
+    CARGO_SCOOP_DEPLOYED: 1 << 9, // 0x00000200: カーゴスクープ展開中
+    IS_IN_DANGER: 1 << 22,        // 0x00400000: 危険状態（戦闘中など）
+    IN_SRV: 1 << 26,              // 0x04000000: SRV搭乗中
+    HUD_IN_ANALYSIS_MODE: 1 << 27 // 0x08000000: 分析モード
+};
 
 // --- ランク定義 ---
 export const FED_RANKS = ['None', 'Recruit', 'Cadet', 'Midshipman', 'Petty Officer', 'Chief Petty Officer', 'Warrant Officer', 'Ensign', 'Lieutenant', 'Lieutenant Commander', 'Post Commander', 'Post Captain', 'Rear Admiral', 'Vice Admiral', 'Admiral'];
