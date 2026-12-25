@@ -11,15 +11,22 @@
   - 他のすべてのモジュールの初期化と連携。
   - クライアントとのWebSocket接続の管理。
   - OBS WebSocketサーバーとの通信のハンドリング。
-  - `JournalProcessor`から発行されるイベント（`update`, `logUpdate`, `combatKillDeath`など）をリッスンし、整形済みデータをクライアントにブロードキャストする。
+  - `JournalProcessor`から発行されるイベント（`update`, `logUpdate`, `combatKillDeath`, `statusUpdate`, `loadoutUpdated`など）をリッスンし、整形済みデータをクライアントにブロードキャストする。
   - `ObsReplayManager`を介してリプレイバッファの状態制御や設定の同期を行う。
+  - `ObsAutoPauseManager`を介してカーゴ回収中の録画自動ポーズ・再開制御、手動ポーズとの競合回避、および設定の同期を行う。
   - `lowdb` を使用したデータの永続化（読み書き）管理。
 - `src/journalProcessor.js`: アプリケーションのコアロジックモジュールとなる。クラスとして実装されており、ジャーナル処理に関連するすべてのロジックをカプセル化している。責務を以下に示す。
   - `chokidar` を用いたElite: Dangerousのジャーナルディレクトリのファイル変更監視および `stopMonitoring()` によるクリーンアップ処理の提供。
   - ジャーナルエントリと Status.json をパースし、アプリケーションの状態を更新。
+  - `Loadout` イベントから精製装置（`int_refinery`）の有無による採掘船判定（`isMiningShip` / `role`）と最大カーゴ容量を管理し、`Cargo` イベントおよび `Status.json` から現在積載量（`cargoCurrent`）をリアルタイム追跡。
   - 進行中の旅客ミッション（救出ミッションを含む）をID単位で追跡し、乗船中人数や輸送完了数、救出中フラグを管理。
   - 内部的な状態フラグ（例：戦闘状態、着陸シーケンス）の管理。
-  - `EventEmitter`を継承し、状態変更があった際に`update`や`logUpdate`、キルデスイベント時の`combatKillDeath`といったイベントを発行（emit）して外部に通知する。
+  - `EventEmitter`を継承し、状態変更があった際に`update`や`logUpdate`、キルデスイベント時の`combatKillDeath`、リアルタイムフラグ・装備変更時の`statusUpdate`・`loadoutUpdated`といったイベントを発行（emit）して外部に通知する。
+- `src/obsAutoPauseManager.js`: カーゴ回収中のOBS自動録画ポーズ管理モジュール。責務を以下に示す。
+  - 純粋関数 `evaluateShouldAutoPause(flags, isMiningShip)` による自動ポーズ対象判定（カーゴスクープ展開 ON かつ採掘船・分析モード・危険状態・SRV搭乗・着艦・着陸がいずれも OFF）。
+  - 非対称デバウンス制御（ポーズ移行は設定秒数（デフォルト5秒）待機、条件解除時は0秒で即時再開）。
+  - `pauseReason`（`'manual' | 'auto' | null`）の管理と手動オーバーライド制御（手動ポーズ時は自動再開しない / 自動ポーズ中の手動再開時はスクープ格納まで再ポーズを抑止）。
+  - `EventEmitter`を継承し、設定や待機状態の変化時に`stateChange`イベントを発行。
 - `src/obsReplayManager.js`: OBSリプレイバッファ連動の管理モジュール。責務を以下に示す。
   - OBS WebSocketを介したリプレイバッファの開始・停止・切り替え・手動保存の制御。
   - キルデスイベント（Bounty, FactionKillBond, PVPKill, Died）受信時の遅延トリガ（デフォルト3秒）のスケジューリング。
@@ -27,12 +34,13 @@
   - クリップ保存履歴（直近10件）およびカウントダウンを含む状態の保持と通知。
   - `EventEmitter`を継承し、状態変化時に`stateChange`イベントを発行。
 - `src/constants.js`: アプリケーション全体で利用される定数をエクスポートするモジュールとなる。これには以下が含まれる。
-  - PORT などのサーバー設定。
+  - PORT、AUTO_PAUSE_DELAY_SECONDS などのサーバー・機能デフォルト設定。
+  - `STATUS_FLAGS`（`Status.json` の監視対象ビットマスク定義）。
   - パイロットのランク定義（FED_RANKS, COMBAT_RANKS など）といった静的なゲームデータ。
 - `src/utils.js`: アプリケーション全体で利用されるヘルパー関数を提供するモジュール。責務を以下に示す。
-  - ジャーナルファイルのパス解決。
-  - 日付や数値のフォーマット処理。
-- `db.json`: アプリケーションの設定（レイアウト）および過去のセッション統計を保持するローカルJSONデータベースファイル。
+  - 初期状態オブジェクト（`getInitialState()`）の生成。
+  - 経過時間のフォーマット処理（`formatElapsedTime()`）。
+- `db.json`: アプリケーションの設定（レイアウト、`replayConfig`、`autoPauseConfig`）および過去のセッション統計を保持するローカルJSONデータベースファイル。
 - `public/`: クライアントサイドのすべての静的アセットを格納するディレクトリ。
   - `index.html`: UIの主要な構造。
   - `assets/style.css`: UIのスタイルシート。
@@ -182,6 +190,54 @@ end
 @enduml
 ```
 
+### OBS自動録画ポーズ連動シーケンス
+
+`Status.json` のフラグおよび `Loadout` の採掘船判定に基づき、カーゴ回収中の録画を自動ポーズ・即時再開する流れを以下のシーケンス図に示す。
+
+```plantuml
+@startuml
+!theme plain
+title OBS自動録画ポーズ連動シーケンス
+
+participant "クライアント (ブラウザ)" as Client
+participant "server.js" as Server
+participant "JournalProcessor.js" as Processor
+participant "ObsAutoPauseManager.js" as PauseMgr
+participant "OBS WebSocket" as OBS
+
+Processor -> Processor: processStatus(statusData)
+Processor ->> Server: emit('statusUpdate', { flags, isMiningShip })
+Server -> PauseMgr: onStatusUpdate(data)
+activate PauseMgr
+
+PauseMgr -> PauseMgr: evaluateShouldAutoPause(flags, isMiningShip)
+
+alt shouldAutoPause === true (録画中・未ポーズ・抑止なし)
+    PauseMgr -> PauseMgr: 設定秒数 (デフォルト5秒) の\nデバウンスタイマーを開始
+    PauseMgr ->> Server: emit('stateChange', state)
+    Server -> Client: broadcast(obs_auto_pause_state)
+    note right of Client: ポーズボタンに破線枠\n(待機中) を表示
+
+    ... N秒経過 (タイマー満了) ...
+    PauseMgr -> OBS: call('PauseRecord')
+    OBS ->> Server: on('RecordStateChanged', PAUSED)
+    Server -> PauseMgr: onRecordingStateChanged({ isRecording: true, isPaused: true })
+    note right of PauseMgr: pauseReason = 'auto'
+    Server -> Client: broadcast(obs_recording_state)\n{ isRecording: true, isPaused: true, pauseReason: 'auto' }
+    note right of Client: ボタンを "AUTO-PAUSED (RESUME)" に更新
+else shouldAutoPause === false (スクープ格納 / IsInDanger ON 等)
+    PauseMgr -> PauseMgr: 待機タイマーがあれば破棄
+    alt pauseReason === 'auto' でポーズ中
+        PauseMgr -> OBS: call('ResumeRecord') [即時 / 0ms]
+        OBS ->> Server: on('RecordStateChanged', RESUMED)
+        Server -> PauseMgr: onRecordingStateChanged({ isRecording: true, isPaused: false })
+        Server -> Client: broadcast(obs_recording_state)\n{ isRecording: true, isPaused: false, pauseReason: null }
+    end
+end
+deactivate PauseMgr
+@enduml
+```
+
 ### レイアウト変更シーケンス
 
 あるクライアントでカードの並び順変更が行われた場合のシーケンス図を示す。
@@ -226,6 +282,8 @@ deactivate Server
   - `Docked`または`Touchdown` (ジャーナルイベント) により **着艦 / 着陸** 状態へ移行する。
 - **着艦 / 着陸 (`Landed`)**:
   - `Undocked`または`Liftoff` (ジャーナルイベント) により **飛行中** 状態へ移行する。
+- **カーゴ回収自動ポーズ判定 (`ObsAutoPauseManager`)**:
+  - `Status.json` のビットフラグ（`CargoScoopDeployed`, `HudInAnalysisMode`, `IsInDanger`, `InSRV`, `Docked`, `Landed`）と、`Loadout` から算出した `isMiningShip` を組み合わせて、非戦闘・非採掘時のカーゴ回収フェーズのみを自動ポーズ対象として判定する。
 
 ## 4. WebSocket API仕様
 
@@ -251,10 +309,11 @@ deactivate Server
 |:--- |:---|:---|
 | full_update | 最新の統計情報をすべて送信する。クライアントの初回接続時や状態リセット後に送信される。| `{ "bounty": { "count": 10, ... }, ... }` |
 | log_update | 更新されたイベントログの配列を送信する。| `["[00:00:00] -- 録画開始 --"]`|
-| obs_recording_state | OBSの録画ステータスの変更をクライアントに通知する。 | `{ "isRecording": true, "isPaused": false }`| 
+| obs_recording_state | OBSの録画ステータスの変更をクライアントに通知する。 | `{ "isRecording": true, "isPaused": false, "pauseReason": null }` |
+| obs_auto_pause_state | OBS自動ポーズの設定・状態（有効/無効、待機秒数、ポーズ理由、待機中フラグ）を通知する。 | `{ "config": { "enabled": true, "delaySeconds": 5 }, "pauseReason": null, "isPendingPause": false }` |
 | obs_replay_state | OBSリプレイバッファの状態（稼働状況、カウントダウン、クリップ履歴、設定）を通知する。 | `{ "isActive": true, "isSaving": false, "config": { ... }, "recentClips": [ ... ] }` |
 | history_update | 過去のセッション履歴を送信する。 | `[{ "date": "2023-10-27", "profit": 100000, ... }]` |
-| layout_apply | レイアウトの更新を通知する。 | `{'columns': {'left-column': ['rank-progression', ...], 'right-column': ['combat', ...]}, 'collapsed': {'toggle-progress': true}}` |
+| layout_apply | レイアウトの更新を通知する。 | `{'columns': {'left-column': ['ship-status', 'rank-progression', ...], 'right-column': ['combat', ...]}, 'collapsed': {'toggle-progress': true}}` |
 
 ### 4.3. クライアントからサーバーへのメッセージ
 
@@ -274,6 +333,7 @@ deactivate Server
 | stop_obs_replay_buffer | サーバーにOBSリプレイバッファの停止を要求する。 | `null` |
 | toggle_obs_replay_buffer | サーバーにOBSリプレイバッファの開始/停止切り替えを要求する。 | `null` |
 | save_obs_replay_buffer | サーバーにOBSリプレイバッファの即時保存（手動クリップ）を要求する。 | `null` |
+| update_obs_auto_pause_config | OBS自動録画ポーズの設定変更をサーバーに通知し、保存を要求する。 | `{ "enabled": true, "delaySeconds": 5 }` |
 | update_obs_replay_config | OBSリプレイバッファの設定変更をサーバーに通知し、保存を要求する。 | `{ "enabled": true, "delaySeconds": 3, "multiKillExtend": true }` |
 | layout_update | レイアウトの変更をサーバに通知する。 | `{'columns': {'left-column': ['rank-progression', ...], 'right-column': ['combat', ...]}, 'collapsed': {'toggle-progress': true}}` |
 
@@ -297,6 +357,9 @@ deactivate Server
 3.  **リプレイバッファ設定 (`replayConfig`)**:
       * 自動保存有効フラグ (`enabled`)、撃破からトリガまでの遅延秒数 (`delaySeconds`)、マルチキル延長フラグ (`multiKillExtend`)。
       * クライアントからの `update_obs_replay_config` 受信時に即時永続化し、サーバー起動時に復元される。
+4.  **自動録画ポーズ設定 (`autoPauseConfig`)**:
+      * 自動ポーズ有効フラグ (`enabled`)、ポーズ移行までのデバウンス待機秒数 (`delaySeconds`)。
+      * クライアントからの `update_obs_auto_pause_config` 受信時に即時永続化し、サーバー起動時に復元される。
 
 #### セッション復元 (Session Resume) の仕様
 
@@ -343,8 +406,9 @@ UIの視認性を損なわず、数値の傾向を把握可能にするため、
 本システムは、品質維持とデグレード防止のため、Vitest を用いた自動テストを実行可能な構造になっている。
 
 - **単体テスト (Unit Tests)**:
-  - `tests/unit/journalProcessor.test.js`: ジャーナルイベント監視のモックを作成し、各種ジャーナル（戦闘、交易、探索、マテリアル、進行状況）のパース結果が正しく状態 `state` に集約されるか検証。旅客ミッションの搭乗・輸送状況や、難民救出ミッションによる救出フラグ (`isRescueMissionActive`) の切り替え、およびキルデスイベント時の `combatKillDeath` 発行動作をカバー。
+  - `tests/unit/journalProcessor.test.js`: ジャーナルイベント監視のモックを作成し、各種ジャーナル（戦闘、交易、探索、マテリアル、進行状況）のパース結果が正しく状態 `state` に集約されるか検証。旅客・難民救出ミッション追跡、キルデスイベント時の `combatKillDeath` 発行、`Loadout` の採掘船判定、`Cargo` / `Status.json` のカーゴ積載量更新、および `statusUpdate` 発行動作をカバー。
+  - `tests/unit/obsAutoPauseManager.test.js`: OBS自動録画ポーズ管理クラスの単体テスト。`evaluateShouldAutoPause` の全ビットフラグ組み合わせ、デバウンス待機とキャンセル、条件解除時の即時再開、手動ポーズ優先・手動再開後の抑止、設定ON/OFF切替を検証。
   - `tests/unit/obsReplayManager.test.js`: OBSリプレイバッファ管理クラスの単体テスト。初期状態、撃破イベント受信時の3秒遅延トリガ、マルチキル時のタイマー延長、手動保存（即時トリガ）、無効化制御、およびOBSイベント（`ReplayBufferSaved` 等）との連動を検証。
   - `tests/unit/utils.test.js`: 経過時間フォーマット、初期状態生成ロジックの動作検証。
 - **結合テスト (Integration Tests)**:
-  - `tests/integration/server.test.js`: `supertest` および WebSocket クライアントを用いた結合テスト。WebSocket サーバーの起動、接続時の初期状態/履歴データ/リプレイバッファ状態の送信、クライアントからのリセット (`reset_stats`)・レイアウト変更 (`layout_update`)・セッション再開 (`resume_last_session`)・リプレイバッファ操作および設定変更 (`update_obs_replay_config`) の処理、および `db.json` への読み書き動作を検証。
+  - `tests/integration/server.test.js`: `supertest` および WebSocket クライアントを用いた結合テスト。WebSocket サーバーの起動、接続時の初期状態/履歴データ/録画状態（`pauseReason` 含む）/自動ポーズ状態/リプレイバッファ状態の送信、クライアントからの各種操作・設定変更（`reset_stats`, `layout_update`, `resume_last_session`, `update_obs_auto_pause_config`, `update_obs_replay_config`）および `db.json` への読み書き動作を検証。
